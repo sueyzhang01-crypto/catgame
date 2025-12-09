@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>治愈系：喵喵美食家 V4 (无铃铛电脑版)</title>
+    <style>
+        /* 页面基础样式 */
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #F7F9F0; 
+            font-family: "Microsoft YaHei", "Heiti SC", sans-serif;
+            user-select: none;
+        }
+
+        canvas { display: block; }
+
+        /* UI 容器 */
+        .ui-layer {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+        }
+
+        /* 顶部信息栏 */
+        #hud {
+            position: absolute;
+            top: 20px;
+            width: 100%;
+            text-align: center;
+            pointer-events: none;
+        }
+
+        .hud-pill {
+            display: inline-block;
+            background: rgba(255, 255, 255, 0.7);
+            padding: 10px 25px;
+            border-radius: 30px;
+            margin: 0 10px;
+            color: #6B7B6E; 
+            font-size: 20px;
+            font-weight: bold;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.05);
+            border: 2px solid #E0E8D9;
+        }
+
+        .hud-pill span { color: #FFA07A; font-size: 24px; margin-left: 5px; }
+
+        /* 弹窗面板样式 */
+        .panel {
+            background: #FFFAF0; 
+            padding: 40px;
+            border-radius: 40px;
+            border: 6px solid #B5C9AD; 
+            text-align: center;
+            pointer-events: auto;
+            box-shadow: 0 20px 50px rgba(91, 112, 91, 0.15);
+            max-width: 420px;
+            animation: float 3s ease-in-out infinite;
+        }
+
+        @keyframes float {
+            0% { transform: translateY(0px); }
+            50% { transform: translateY(-10px); }
+            100% { transform: translateY(0px); }
+        }
+
+        h1 { color: #8FBC8F; margin: 0 0 15px 0; font-size: 36px; letter-spacing: 2px;}
+        p { color: #888; font-size: 18px; line-height: 1.6; margin-bottom: 30px; }
+        .highlight { color: #FF8C69; font-weight: bold; }
+
+        /* 按钮样式 */
+        button {
+            background-color: #FFB7B2; 
+            color: white;
+            border: none;
+            padding: 15px 40px;
+            font-size: 22px;
+            border-radius: 50px;
+            cursor: pointer;
+            font-weight: bold;
+            box-shadow: 0 6px 0 #E69A96;
+            transition: all 0.2s;
+        }
+        button:hover { background-color: #FFCac6; transform: translateY(-3px); }
+        button:active { box-shadow: 0 2px 0 #E69A96; transform: translateY(3px); }
+
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="hud">
+        <div class="hud-pill">✨ 目标: 100分</div>
+        <div class="hud-pill">🐟 得分: <span id="scoreVal">0</span></div>
+        <div class="hud-pill">⏳ 时间: <span id="timeVal">60</span></div>
+    </div>
+
+    <div id="start-screen" class="ui-layer">
+        <div class="panel">
+            <h1>🐱 喵喵美食家</h1>
+            <p>
+                一只温柔的小白猫饿了~<br>
+                请移动鼠标喂它吃鱼。<br>
+                <span class="highlight">小心！不要碰到玩具炸弹哦！</span>
+            </p>
+            <button onclick="startGame()">开始喂食</button>
+        </div>
+    </div>
+
+    <div id="game-over-screen" class="ui-layer hidden">
+        <div class="panel">
+            <h1 id="end-title">游戏结束</h1>
+            <p id="end-reason" style="margin-bottom: 10px;"></p>
+            <p>最终得分: <span id="finalScore" class="highlight">0</span></p>
+            <button onclick="startGame()">再玩一次</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // --- 游戏配置 ---
+        const TARGET_SCORE = 100;
+        const GAME_TIME = 60;
+        const COLLISION_RADIUS = 70; // 碰撞半径扩大, 容错率更高
+        
+        let gameRunning = false;
+        let score = 0;
+        let timeRemaining = GAME_TIME;
+        let animationId;
+        let timerInterval;
+        let frameCount = 0; // 用于呼吸动画和BGM同步
+        
+        // --- 实体对象 ---
+        let player = { x: 0, y: 0, targetX: 0, eatingTimer: 0 };
+        let items = [];
+        let particles = [];
+        let clouds = []; 
+        
+        // --- 音频系统 (Web Audio API) ---
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        let bgmGain;
+        
+        function playTone(freq, type, duration, vol=0.1) {
+            if(audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            osc.start(); osc.stop(audioCtx.currentTime + duration);
+        }
+
+        // 轻快治愈 BGM (使用简单的波形合成)
+        function playBGM() {
+            if(audioCtx.state === 'suspended') audioCtx.resume();
+            if(bgmGain) bgmGain.gain.setValueAtTime(0, audioCtx.currentTime); // 停止旧的
+
+            // 创建新的增益节点，用于控制音量
+            bgmGain = audioCtx.createGain();
+            bgmGain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+            bgmGain.connect(audioCtx.destination);
+
+            // BGM 核心循环
+            const tempo = 120; // 速度
+            const beatDuration = 60 / tempo; // 每拍秒数 (0.5s)
+            
+            const melody = [523, 587, 659, 784, 659, 587, 523, 440]; // C大调 C4-A4
+            const bass = [261, 329, 392, 261]; // C3, E3, G3
+
+            let currentNoteTime = audioCtx.currentTime;
+
+            function playNote(freq, duration, type, time, dest) {
+                const osc = audioCtx.createOscillator();
+                const env = audioCtx.createGain();
+                
+                osc.type = type;
+                osc.frequency.setValueAtTime(freq, time);
+                
+                env.gain.setValueAtTime(0.001, time);
+                env.gain.linearRampToValueAtTime(0.5, time + 0.02); // Attack
+                env.gain.linearRampToValueAtTime(0.2, time + 0.1); // Decay
+                env.gain.linearRampToValueAtTime(0.001, time + duration); // Release
+                
+                osc.connect(env).connect(dest);
+                osc.start(time);
+                osc.stop(time + duration);
+            }
+
+            // 循环播放 60 秒（直到游戏结束）
+            for(let i=0; i< (GAME_TIME * 2) / beatDuration; i++) {
+                const melodyNote = melody[i % melody.length];
+                const bassNote = bass[Math.floor(i / 2) % bass.length];
+
+                // 旋律 (Sine/Triangle)
+                playNote(melodyNote, beatDuration * 0.9, 'triangle', currentNoteTime, bgmGain);
+                
+                // 低音 (Square)
+                playNote(bassNote, beatDuration * 1.8, 'square', currentNoteTime, bgmGain);
+                
+                currentNoteTime += beatDuration;
+            }
+        }
+
+        const SFX = {
+            catch: () => playTone(600, 'sine', 0.1, 0.2),
+            gold: () => { playTone(800, 'sine', 0.1, 0.2); setTimeout(()=>playTone(1200, 'sine', 0.2, 0.2), 80); },
+            boom: () => playTone(100, 'sawtooth', 0.5, 0.3),
+            win: () => { playTone(600, 'triangle', 0.5); bgmGain.gain.setValueAtTime(0, audioCtx.currentTime); },
+            lose: () => { playTone(300, 'sawtooth', 0.5); bgmGain.gain.setValueAtTime(0, audioCtx.currentTime); }
+        };
+
+        // --- 初始化 ---
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            player.y = canvas.height - 100;
+            player.x = canvas.width / 2;
+            player.targetX = player.x;
+            initClouds();
+        }
+        window.addEventListener('resize', resize);
+        window.addEventListener('mousemove', e => {
+            if(gameRunning) player.targetX = e.clientX;
+        });
+
+        // 兼容手机触摸控制 (虽然您要求电脑版，但保留兼容性更好)
+        window.addEventListener('touchmove', e => {
+            if(gameRunning && e.touches.length > 0) {
+                e.preventDefault(); // 阻止滚动
+                player.targetX = e.touches[0].clientX;
+            }
+        }, { passive: false });
+
+        // 初始化背景云朵
+        function initClouds() {
+            clouds = [];
+            for(let i=0; i<6; i++) {
+                clouds.push({
+                    x: Math.random() * canvas.width,
+                    y: Math.random() * (canvas.height/2),
+                    size: Math.random() * 0.5 + 0.5,
+                    speed: Math.random() * 0.2 + 0.1
+                });
+            }
+        }
+
+        // --- 绘图函数：治愈系画风核心 ---
+
+        function drawBackground() {
+            // 天空
+            const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            grad.addColorStop(0, "#E6F3F7"); 
+            grad.addColorStop(1, "#F7F9F0"); 
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // 远山
+            ctx.fillStyle = "#D6E5D8";
+            ctx.beginPath();
+            ctx.moveTo(0, canvas.height - 100);
+            ctx.bezierCurveTo(canvas.width/3, canvas.height - 300, canvas.width/3 * 2, canvas.height - 50, canvas.width, canvas.height - 150);
+            ctx.lineTo(canvas.width, canvas.height);
+            ctx.lineTo(0, canvas.height);
+            ctx.fill();
+
+            // 近景草地
+            ctx.fillStyle = "#C3D6BD";
+            ctx.beginPath();
+            ctx.ellipse(canvas.width/2, canvas.height + 200, canvas.width, 300, 0, 0, Math.PI*2);
+            ctx.fill();
+
+            // 绘制云朵
+            ctx.fillStyle = "rgba(255, 255, 255, 0.6)";
+            clouds.forEach(cloud => {
+                ctx.save();
+                ctx.translate(cloud.x, cloud.y);
+                ctx.scale(cloud.size, cloud.size);
+                ctx.beginPath();
+                ctx.arc(0, 0, 30, 0, Math.PI*2);
+                ctx.arc(25, -10, 35, 0, Math.PI*2);
+                ctx.arc(50, 0, 30, 0, Math.PI*2);
+                ctx.fill();
+                ctx.restore();
+                
+                cloud.x += cloud.speed;
+                if(cloud.x > canvas.width + 100) cloud.x = -100;
+            });
+
+            // 可爱的小花
+            ctx.fillStyle = "#FFF";
+            for(let i=50; i<canvas.width; i+=150) {
+                ctx.beginPath(); ctx.arc(i, canvas.height-60, 4, 0, Math.PI*2); ctx.fill();
+                ctx.beginPath(); ctx.arc(i-5, canvas.height-65, 3, 0, Math.PI*2); ctx.fill();
+                ctx.beginPath(); ctx.arc(i+5, canvas.height-65, 3, 0, Math.PI*2); ctx.fill();
+            }
+        }
+
+        /**
+         * 绘制猫咪 (已移除铃铛和项圈)
+         */
+        function drawPlayer(x, y, isEating) {
+            ctx.save();
+            
+            // 呼吸/行走浮动动画
+            const bobbing = Math.sin(frameCount * 0.1) * 3; // 3像素的上下浮动
+            ctx.translate(x, y + bobbing);
+            
+            // 始终向右
+            ctx.scale(1, 1); 
+
+            // 身体 (圆润的白色豆子形状)
+            ctx.fillStyle = "#FFF";
+            ctx.shadowColor = "rgba(100,100,100,0.1)";
+            ctx.shadowBlur = 10;
+            ctx.shadowOffsetY = 5;
+            
+            // 身体主体
+            ctx.beginPath();
+            ctx.ellipse(-10, 15, 35, 25, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 腿 (四个小圆柱)
+            ctx.fillStyle = "#FFF";
+            ctx.beginPath();
+            ctx.arc(-25, 38, 6, 0, Math.PI*2); // 后腿
+            ctx.arc(-10, 41, 6, 0, Math.PI*2); 
+            ctx.arc(15, 41, 6, 0, Math.PI*2); 
+            ctx.arc(30, 38, 6, 0, Math.PI*2); // 前腿
+            ctx.fill();
+
+            // 尾巴
+            ctx.strokeStyle = "#FFF";
+            ctx.lineWidth = 12;
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            ctx.moveTo(-40, 10);
+            ctx.quadraticCurveTo(-60, 0, -50, -20); 
+            ctx.stroke();
+
+            // 头部
+            ctx.beginPath();
+            ctx.arc(25, -5, 32, 0, Math.PI * 2);
+            ctx.fill();
+            
+            // --- 细节 ---
+            ctx.shadowColor = "transparent";
+
+            // 耳朵 (外侧白色)
+            const EAR_COLOR = "#FFF";
+            const INNER_EAR_COLOR = "#FFDFDD"; // 粉色内耳
+
+            // 右耳 (外侧)
+            ctx.fillStyle = EAR_COLOR;
+            ctx.beginPath();
+            ctx.moveTo(35, -30); ctx.quadraticCurveTo(50, -55, 55, -25); 
+            ctx.fill();
+            // 左耳 (外侧)
+            ctx.fillStyle = EAR_COLOR;
+            ctx.beginPath();
+            ctx.moveTo(5, -25); ctx.quadraticCurveTo(10, -55, 25, -30);
+            ctx.fill();
+
+            // 左耳内部 (粉色)
+            ctx.fillStyle = INNER_EAR_COLOR; 
+            ctx.beginPath();
+            ctx.moveTo(8, -28); ctx.quadraticCurveTo(15, -40, 22, -30); 
+            ctx.fill();
+            // 右耳内部 (粉色)
+            ctx.fillStyle = INNER_EAR_COLOR;
+            ctx.beginPath();
+            ctx.moveTo(38, -30); ctx.quadraticCurveTo(48, -45, 50, -28); 
+            ctx.fill();
+            
+            // 眼睛
+            ctx.fillStyle = "#4A4A4A";
+            ctx.beginPath();
+            ctx.arc(40, -5, 3.5, 0, Math.PI*2); 
+            ctx.arc(15, -5, 3.5, 0, Math.PI*2); 
+            ctx.fill();
+
+            // 腮红
+            ctx.fillStyle = "rgba(255, 160, 160, 0.4)";
+            ctx.beginPath(); ctx.ellipse(45, 2, 6, 3, 0, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.ellipse(10, 2, 6, 3, 0, 0, Math.PI*2); ctx.fill();
+
+            // *** 已删除项圈和铃铛的代码 ***
+
+            // 嘴巴 (根据状态变化)
+            ctx.strokeStyle = "#4A4A4A";
+            ctx.lineWidth = 2;
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            
+            if (isEating) {
+                // 吃东西：张开嘴巴 "O" 型
+                ctx.fillStyle = "#FF7F7F"; 
+                ctx.beginPath();
+                ctx.arc(28, 5, 6, 0, Math.PI*2);
+                ctx.fill();
+            } else {
+                // 平常：微笑 "w" 型
+                ctx.moveTo(22, 5);
+                ctx.quadraticCurveTo(28, 9, 34, 5);
+                ctx.stroke();
+            }
+
+            ctx.restore();
+        }
+
+        // 3. 绘制鱼和炸弹的代码保持不变 (drawFish, drawBomb, createParticles, drawBackground)
+
+        function drawFish(item) {
+            ctx.save();
+            ctx.translate(item.x, item.y);
+            ctx.rotate(Math.sin(item.wobble) * 0.2);
+
+            const isGold = item.type === 'gold';
+            const bodyColor = isGold ? '#F9D977' : '#F29B89'; 
+
+            ctx.fillStyle = bodyColor;
+            ctx.beginPath();
+            ctx.moveTo(0, -15);
+            ctx.bezierCurveTo(20, -15, 20, 15, 0, 15);
+            ctx.bezierCurveTo(-20, 15, -20, -15, 0, -15);
+            ctx.fill();
+
+            ctx.fillStyle = bodyColor;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(-25, -10);
+            ctx.lineTo(-25, 10);
+            ctx.fill();
+
+            ctx.fillStyle = "#FFF";
+            ctx.beginPath(); ctx.arc(8, -5, 4, 0, Math.PI*2); ctx.fill();
+            ctx.fillStyle = "#333";
+            ctx.beginPath(); ctx.arc(9, -5, 2, 0, Math.PI*2); ctx.fill();
+
+            ctx.fillStyle = "rgba(255,255,255,0.5)";
+            ctx.beginPath(); ctx.arc(0, 2, 5, 0, Math.PI); ctx.fill();
+
+            if(isGold) {
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = "#FFF";
+            }
+
+            ctx.restore();
+        }
+
+        function drawBomb(item) {
+            ctx.save();
+            ctx.translate(item.x, item.y);
+            
+            ctx.fillStyle = "#5D5D5D";
+            ctx.beginPath();
+            ctx.arc(0, 5, 18, 0, Math.PI*2);
+            ctx.fill();
+
+            ctx.strokeStyle = "#FFF";
+            ctx.lineWidth = 3;
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            ctx.moveTo(-6, 0); ctx.lineTo(6, 10);
+            ctx.moveTo(6, 0); ctx.lineTo(-6, 10);
+            ctx.stroke();
+
+            ctx.strokeStyle = "#8B4513";
+            ctx.beginPath();
+            ctx.moveTo(0, -13);
+            ctx.quadraticCurveTo(5, -25, 10, -20);
+            ctx.stroke();
+
+            if (Math.floor(Date.now() / 100) % 2 === 0) {
+                ctx.fillStyle = "#FF6B6B";
+                ctx.beginPath(); ctx.arc(10, -20, 4, 0, Math.PI*2); ctx.fill();
+            }
+
+            ctx.restore();
+        }
+
+        function createParticles(x, y, color) {
+            for(let i=0; i<8; i++) {
+                particles.push({
+                    x, y,
+                    vx: (Math.random()-0.5)*6,
+                    vy: (Math.random()-0.5)*6,
+                    life: 1, color
+                });
+            }
+        }
+        
+        // --- 游戏逻辑 ---
+
+        function startGame() {
+            score = 0;
+            timeRemaining = GAME_TIME;
+            items = [];
+            particles = [];
+            gameRunning = true;
+            resize();
+            
+            document.getElementById('start-screen').classList.add('hidden');
+            document.getElementById('game-over-screen').classList.add('hidden');
+            updateHUD();
+
+            // 播放 BGM
+            playBGM();
+
+            clearInterval(timerInterval);
+            timerInterval = setInterval(() => {
+                timeRemaining--;
+                updateHUD();
+                if(timeRemaining <= 0) endGame(false, "时间到啦，下次加油！");
+            }, 1000);
+
+            if(animationId) cancelAnimationFrame(animationId);
+            gameLoop();
+        }
+
+        function spawnItem() {
+            if(Math.random() < 0.03) {
+                const rand = Math.random();
+                let type = 'normal';
+                if(rand > 0.9) type = 'gold';
+                else if(rand > 0.75) type = 'bomb'; 
+
+                items.push({
+                    x: Math.random() * (canvas.width - 60) + 30,
+                    y: -50,
+                    speed: Math.random() * 2 + 2,
+                    type: type,
+                    wobble: Math.random() * Math.PI
+                });
+            }
+        }
+
+        function update() {
+            // 猫咪移动逻辑
+            const diff = player.targetX - player.x;
+            player.x += diff * 0.1; 
+
+            // 限制边界
+            if(player.x < 50) player.x = 50;
+            if(player.x > canvas.width - 50) player.x = canvas.width - 50;
+
+            // 减少吃东西的动画计时
+            if(player.eatingTimer > 0) player.eatingTimer--;
+
+            spawnItem();
+
+            // 物品更新
+            for(let i=items.length-1; i>=0; i--) {
+                let item = items[i];
+                item.y += item.speed;
+                item.wobble += 0.1;
+
+                // 改进后的碰撞检测
+                const dx = player.x - item.x;
+                const dy = player.y - item.y; 
+                const dist = Math.sqrt(dx*dx + dy*dy);
+
+                if(dist < COLLISION_RADIUS) { // 现在只需要物体靠近猫咪身体中心就算碰撞
+                    if(item.type === 'bomb') {
+                        SFX.boom();
+                        endGame(false, "哎呀，碰到了玩具炸弹！");
+                        return;
+                    } else {
+                        score += (item.type === 'gold' ? 5 : 1);
+                        createParticles(item.x, item.y, item.type==='gold'?'#FFD700':'#FFB7B2');
+                        SFX.catch();
+                        if(item.type === 'gold') SFX.gold();
+                        
+                        // 触发吃东西动画
+                        player.eatingTimer = 10; 
+
+                        if(score >= TARGET_SCORE) {
+                            endGame(true, "太棒了！猫咪吃饱啦！");
+                            return;
+                        }
+                    }
+                    items.splice(i, 1);
+                    updateHUD();
+                } else if(item.y > canvas.height + 50) {
+                    items.splice(i, 1);
+                }
+            }
+
+            // 粒子更新
+            for(let i=particles.length-1; i>=0; i--) {
+                let p = particles[i];
+                p.x += p.vx; p.y += p.vy; p.life -= 0.05;
+                if(p.life <= 0) particles.splice(i, 1);
+            }
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            drawBackground();
+            
+            // 绘制粒子
+            particles.forEach(p => {
+                ctx.globalAlpha = p.life;
+                ctx.fillStyle = p.color;
+                ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI*2); ctx.fill();
+            });
+            ctx.globalAlpha = 1;
+
+            // 绘制物品
+            items.forEach(item => {
+                if(item.type === 'bomb') drawBomb(item);
+                else drawFish(item);
+            });
+
+            // 绘制玩家
+            drawPlayer(player.x, player.y, player.eatingTimer > 0);
+            
+            frameCount++; // 帧计数器增加
+        }
+
+        function gameLoop() {
+            if(!gameRunning) return;
+            update();
+            draw();
+            animationId = requestAnimationFrame(gameLoop);
+        }
+
+        function updateHUD() {
+            document.getElementById('scoreVal').innerText = score;
+            document.getElementById('timeVal').innerText = timeRemaining;
+            const timeEl = document.getElementById('timeVal').parentElement;
+            if(timeRemaining <= 10) timeEl.style.borderColor = "#FFB7B2"; 
+        }
+
+        function endGame(win, reason) {
+            gameRunning = false;
+            clearInterval(timerInterval);
+            win ? SFX.win() : SFX.lose();
+            
+            // 停止 BGM
+            if (bgmGain) {
+                bgmGain.gain.cancelScheduledValues(audioCtx.currentTime);
+                bgmGain.gain.linearRampToValueAtTime(0.0001, audioCtx.currentTime + 1); 
+            }
+            
+            document.getElementById('end-title').innerText = win ? "挑战成功! 🎉" : "挑战失败";
+            document.getElementById('end-title').style.color = win ? "#8FBC8F" : "#FFB7B2";
+            document.getElementById('end-reason').innerText = reason;
+            document.getElementById('finalScore').innerText = score;
+            document.getElementById('game-over-screen').classList.remove('hidden');
+        }
+
+        // 初始设置
+        resize(); 
+        drawBackground();
+        drawPlayer(canvas.width/2, canvas.height - 100, false); 
+
+    </script>
+</body>
+</html>
